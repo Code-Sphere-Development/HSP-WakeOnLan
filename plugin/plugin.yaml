@@ -1,7 +1,32 @@
 id: wakeonlan
 name: {de: Wake on LAN, en: Wake on LAN}
-version: 0.1.0
+version: 0.2.0
 protocol: 1
 executable: plugin-wakeonlan   # built by `make build` (go build .)
 config_schema: schema.json
 translations: i18n
+ui:
+  pages:   # admin-only; the core serves the script only to users who may see the page
+    - id: wakeonlan
+      title: {de: Wake on LAN, en: Wake on LAN}
+      icon: "mdi:power"
+      element: wol-page
+      script: ui/wol-page.js
+      min: admin
+    - id: add   # opened inside the "Gerät hinzufügen" dialog, not listed next to the overview
+      title: {de: Rechner für Wake on LAN hinzufügen, en: Add a computer for Wake on LAN}
+      icon: "mdi:power"
+      element: wol-add-page
+      script: ui/wol-page.js
+      min: admin
+  add_device:   # the entry in the central "Gerät hinzufügen" dialog
+    page: add
+    title: {de: Rechner für Wake on LAN hinzufügen, en: Add a computer for Wake on LAN}
+    description: {de: Einen Computer im Netzwerk mit Name und MAC-Adresse eintragen – er lässt sich dann aus HomeSphere einschalten, en: Enter a computer on the network with its name and MAC address – it can then be switched on from HomeSphere}
+    icon: "mdi:power"
+  actions:   # all admin-only: they list, add, remove and wake computers on the network
+    - {id: status, min: admin}
+    - {id: list, min: admin}
+    - {id: add, min: admin}
+    - {id: remove, min: admin}
+    - {id: wake, min: admin}

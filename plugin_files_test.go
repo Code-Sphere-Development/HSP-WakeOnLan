@@ -43,18 +43,19 @@ func TestManifest(t *testing.T) {
 			got[strings.TrimSpace(k)] = strings.TrimSpace(v)
 		}
 	}
-	want := map[string]string{"id": "wakeonlan", "name": "{de: Wake on LAN, en: Wake on LAN}", "version": "0.1.0", "protocol": "1",
+	want := map[string]string{"id": "wakeonlan", "name": "{de: Wake on LAN, en: Wake on LAN}", "version": "0.2.0", "protocol": "1",
 		"executable": "plugin-wakeonlan", "config_schema": "schema.json", "translations": "i18n"}
 	for k, v := range want {
 		if got[k] != v {
 			t.Errorf("%s = %q, want %q", k, got[k], v)
 		}
 	}
-	for _, k := range []string{"builtin", "needs", "provides", "ui"} {
+	for _, k := range []string{"builtin", "needs", "provides"} {
 		if _, ok := got[k]; ok {
 			t.Errorf("unexpected %s in the manifest", k)
 		}
 	}
+	checkUI(t, string(raw))
 	if !regexp.MustCompile(`^\d+\.\d+\.\d+$`).MatchString(got["version"]) {
 		t.Errorf("version %q", got["version"])
 	}
@@ -122,6 +123,63 @@ func TestTextsComplete(t *testing.T) {
 	for k := range texts["en"] {
 		if texts["de"][k] == "" {
 			t.Errorf("key %s missing in de", k)
+		}
+	}
+}
+
+// checkUI: the pages, the add_device entry and the actions are declared,
+// all admin-only, and the page script exists.
+func checkUI(t *testing.T, manifest string) {
+	t.Helper()
+	for _, want := range []string{
+		"id: wakeonlan", "element: wol-page", "id: add", "element: wol-add-page", "script: ui/wol-page.js",
+		"add_device:", "page: add", "mdi:power",
+		"title: {de: Rechner für Wake on LAN hinzufügen, en: Add a computer for Wake on LAN}",
+	} {
+		if !strings.Contains(manifest, want) {
+			t.Errorf("manifest lacks %q", want)
+		}
+	}
+	if n := strings.Count(manifest, "min: admin"); n != 7 { // 2 pages + 5 actions
+		t.Errorf("%d admin-only entries, want 7", n)
+	}
+	for _, bad := range []string{"min: control", "min: view"} {
+		if strings.Contains(manifest, bad) {
+			t.Errorf("manifest has %q", bad)
+		}
+	}
+	for _, a := range []string{"status", "list", "add", "remove", "wake"} {
+		if !strings.Contains(manifest, "{id: "+a+", min: admin}") {
+			t.Errorf("action %s missing or not admin-only", a)
+		}
+	}
+	if _, err := os.Stat(filepath.Join("plugin", "ui", "wol-page.js")); err != nil {
+		t.Error(err)
+	}
+}
+
+// Every text key the page uses exists in both languages.
+func TestPageTextsExist(t *testing.T) {
+	js, err := os.ReadFile(filepath.Join("plugin", "ui", "wol-page.js"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	keys := regexp.MustCompile(`'(wakeonlan\.(?:ui|add|val|err)\.[a-z_.]+)'`).FindAllStringSubmatch(string(js), -1)
+	if len(keys) < 30 {
+		t.Fatalf("found only %d keys", len(keys))
+	}
+	for lang, tx := range readTexts(t) {
+		for _, k := range keys {
+			if tx[k[1]] == "" {
+				t.Errorf("%s: no text for %s", lang, k[1])
+			}
+		}
+	}
+	for _, k := range []string{"online.yes", "online.no", "online.unknown", "source.config", "source.ui"} {
+		for lang, tx := range readTexts(t) {
+			if tx["wakeonlan.ui."+k] == "" {
+				t.Errorf("%s: %s missing", lang, k)
+			}
 		}
 	}
 }
