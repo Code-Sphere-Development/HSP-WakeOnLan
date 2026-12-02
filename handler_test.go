@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net"
 	"strings"
 	"sync"
@@ -123,6 +124,11 @@ func startIn(t *testing.T, raw json.RawMessage, locale, dir string) *testHandler
 	th.handler.now = th.clock.Now
 	th.handler.snd = sender{target: addr, gap: time.Millisecond}
 	th.handler.pr.ports = []int{closedPort(t)}
+	// Never touch the real network or the real neighbour table in tests.
+	th.handler.nb = &fakeSource{}
+	th.handler.ifaces = func() ([]ifaceInfo, error) { return nil, nil }
+	th.handler.dial = func(context.Context, string, string) (net.Conn, error) { return nil, errors.New("no network in tests") }
+	th.handler.reverse = func(context.Context, string) ([]string, error) { return nil, errors.New("no DNS in tests") }
 	th.handler.pr.dial = func(ctx context.Context, network, addr string) (net.Conn, error) {
 		th.dials.Add(1)
 		return (&net.Dialer{}).DialContext(ctx, network, addr)

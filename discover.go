@@ -414,22 +414,9 @@ func (h *handler) actionDiscover(ctx context.Context, payload []byte) (any, erro
 	}
 	defer h.scanMu.Unlock()
 	if in.Scan {
-		ifs, err := h.interfaces()
-		if err != nil {
-			return nil, errCode("discovery_failed", "listing the network interfaces failed")
+		if err := h.sweepOnce(ctx); err != nil {
+			return nil, err
 		}
-		var own []netip.Prefix
-		for _, i := range ifs {
-			own = append(own, i.Addrs...)
-		}
-		hosts := sweepHosts(sweepSubnets(ifs), own)
-		budget := h.sweepBudget
-		if budget == 0 {
-			budget = sweepBudget
-		}
-		sctx, cancel := context.WithTimeout(ctx, budget)
-		sweep(sctx, hosts, h.dialer())
-		cancel()
 	}
 	ns, err := h.source().Neighbours(ctx)
 	if err != nil {
@@ -462,6 +449,42 @@ func (h *handler) actionDiscover(ctx context.Context, payload []byte) (any, erro
 	return out, nil
 }
 
+// sweepOnce populates the neighbour table with a bounded sweep of the host's
+// own private /24 networks (see sweepSubnets), within the sweep budget.
+func (h *handler) sweepOnce(ctx context.Context) error {
+	ifs, err := h.interfaces()
+	if err != nil {
+		return errCode("discovery_failed", "listing the network interfaces failed")
+	}
+	var own []netip.Prefix
+	for _, i := range ifs {
+		own = append(own, i.Addrs...)
+	}
+	hosts := sweepHosts(sweepSubnets(ifs), own)
+	budget := h.sweepBudget
+	if budget == 0 {
+		budget = sweepBudget
+	}
+	sctx, cancel := context.WithTimeout(ctx, budget)
+	defer cancel()
+	sweep(sctx, hosts, h.dialer())
+	return nil
+}
+
+// tableLookup finds the IP of a MAC in the neighbour table (no scan).
+func (h *handler) tableLookup(ctx context.Context, mac string) (netip.Addr, bool) {
+	ns, err := h.source().Neighbours(ctx)
+	if err != nil {
+		return netip.Addr{}, false
+	}
+	for _, n := range dedupe(ns) {
+		if n.MAC == mac {
+			return n.IP, true
+		}
+	}
+	return netip.Addr{}, false
+}
+
 // reverseAll resolves all names, bounded in concurrency and in total time.
 func (h *handler) reverseAll(ctx context.Context, ns []neighbour) []string {
 	names := make([]string, len(ns))
@@ -491,16 +514,9 @@ func (h *handler) actionLookup(ctx context.Context, payload []byte) (any, error)
 		return nil, err
 	}
 	res := map[string]any{"found": false, "ip": "", "hostname": ""}
-	ns, err := h.source().Neighbours(ctx)
-	if err != nil {
-		return res, nil
-	}
-	for _, n := range dedupe(ns) {
-		if n.MAC == mac {
-			res["found"], res["ip"] = true, n.IP.String()
-			res["hostname"] = reverseName(ctx, h.resolver(), n.IP)
-			break
-		}
+	if ip, ok := h.tableLookup(ctx, mac); ok {
+		res["found"], res["ip"] = true, ip.String()
+		res["hostname"] = reverseName(ctx, h.resolver(), ip)
 	}
 	return res, nil
 }

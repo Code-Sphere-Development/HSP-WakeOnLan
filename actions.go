@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net/netip"
 	"slices"
 	"strconv"
 	"strings"
@@ -35,7 +36,7 @@ func (h *handler) Action(ctx context.Context, action string, payload json.RawMes
 	case "list":
 		res = h.actionList()
 	case "add":
-		res, err = h.actionAdd(payload)
+		res, err = h.actionAdd(ctx, payload)
 	case "remove":
 		res, err = h.actionRemove(payload)
 	case "wake":
@@ -88,15 +89,15 @@ type addPayload struct {
 	CheckPort flexString `json:"check_port"`
 }
 
-// specFromAdd validates a payload with the rules of configuration lines.
-func specFromAdd(payload json.RawMessage) (deviceSpec, error) {
+// parseAdd decodes the payload of the add action strictly.
+func parseAdd(payload json.RawMessage) (addPayload, error) {
 	var in addPayload
 	dec := json.NewDecoder(bytes.NewReader(payload))
 	dec.DisallowUnknownFields()
 	if len(bytes.TrimSpace(payload)) == 0 || dec.Decode(&in) != nil {
-		return deviceSpec{}, pluginsdk.Errorf("invalid_args", "payload must be an object with name, mac, host, broadcast, port, check_port")
+		return addPayload{}, pluginsdk.Errorf("invalid_args", "payload must be an object with mac and optionally name, host, broadcast, port, check_port")
 	}
-	return specFromFields(strings.TrimSpace(in.Name), in.MAC, in.Host, in.Broadcast, string(in.Port), string(in.CheckPort))
+	return in, nil
 }
 
 func specFromFields(name, mac, host, broadcast, port, checkPort string) (deviceSpec, error) {
@@ -187,21 +188,80 @@ func (h *handler) actionStatus() map[string]any {
 		"from_ui": len(h.ui) - len(h.shadowed), "shadowed": nonNil(h.shadowed), "storage": h.dataDir != ""}
 }
 
-// actionAdd validates and stores a computer and announces its device.
-func (h *handler) actionAdd(payload json.RawMessage) (any, error) {
-	d, err := specFromAdd(payload)
+// addResult is the answer of add: the computer as listed, and where its name
+// and host came from.
+type addResult struct {
+	listItem
+	HostSource string `json:"host_source"` // given, table, sweep or none
+	NameSource string `json:"name_source"` // given, hostname or mac
+}
+
+func (h *handler) duplicateLocked(mac string) bool {
+	_, dup := h.entries[deviceSpec{MAC: mac}.id()]
+	return dup || slices.ContainsFunc(h.ui, func(x deviceSpec) bool { return x.MAC == mac })
+}
+
+// actionAdd validates and stores a computer and announces its device. Only
+// the MAC address is required. Without a host the MAC is looked up in the
+// neighbour table (and, if it is not there, after one bounded sweep of the
+// host's own private networks); without a name the reverse-DNS host name,
+// else "Rechner <last three bytes>" is used. The computer is added even if
+// no IP is found (then without Online sensor).
+func (h *handler) actionAdd(ctx context.Context, payload json.RawMessage) (any, error) {
+	in, err := parseAdd(payload)
+	if err != nil {
+		return nil, err
+	}
+	name, host := strings.TrimSpace(in.Name), strings.TrimSpace(in.Host)
+	// Validate everything before any network work (a placeholder stands in
+	// for a name and host that are still to be found).
+	probeName, probeHost := name, host
+	if probeName == "" {
+		probeName = "x"
+	}
+	if probeHost == "" {
+		probeHost = "h"
+	}
+	probe, err := specFromFields(probeName, in.MAC, probeHost, in.Broadcast, string(in.Port), string(in.CheckPort))
 	if err != nil {
 		return nil, err
 	}
 	h.mu.Lock()
-	defer h.mu.Unlock()
-	if h.out == nil {
+	switch {
+	case h.out == nil:
+		h.mu.Unlock()
 		return nil, pluginsdk.ErrUnavailable
-	}
-	if h.dataDir == "" {
+	case h.dataDir == "":
+		h.mu.Unlock()
 		return nil, pluginsdk.Errorf("storage_failed", "the plugin has no data directory")
+	case h.duplicateLocked(probe.MAC):
+		h.mu.Unlock()
+		return nil, pluginsdk.Errorf("duplicate", "a computer with MAC address %s already exists", probe.MAC)
+	case len(h.entries) >= maxDevices:
+		h.mu.Unlock()
+		return nil, pluginsdk.Errorf("too_many", "at most %d computers", maxDevices)
 	}
-	if _, dup := h.entries[d.id()]; dup || slices.ContainsFunc(h.ui, func(x deviceSpec) bool { return x.MAC == d.MAC }) {
+	h.mu.Unlock()
+
+	res := addResult{HostSource: "given", NameSource: "given"}
+	var ip netip.Addr
+	if host == "" {
+		ip, res.HostSource = h.findIP(ctx, probe.MAC)
+		if res.HostSource != "none" {
+			host = ip.String()
+		}
+	}
+	if name == "" {
+		name, res.NameSource = h.fallbackName(ctx, probe.MAC, ip)
+	}
+	d, err := specFromFields(name, in.MAC, host, in.Broadcast, string(in.Port), string(in.CheckPort))
+	if err != nil {
+		return nil, err
+	}
+
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.duplicateLocked(d.MAC) { // added meanwhile
 		return nil, pluginsdk.Errorf("duplicate", "a computer with MAC address %s already exists", d.MAC)
 	}
 	if len(h.entries) >= maxDevices {
@@ -214,7 +274,37 @@ func (h *handler) actionAdd(payload json.RawMessage) (any, error) {
 	h.ui = next
 	h.reconcile()
 	h.out.Logf("info", "added %s (%s)", d.Name, d.MAC)
-	return h.itemLocked(h.entries[d.id()]), nil
+	res.listItem = h.itemLocked(h.entries[d.id()])
+	return res, nil
+}
+
+// findIP looks the MAC up in the neighbour table; if it is not there, one
+// bounded sweep of the host's own private networks runs and the table is
+// read again (unless a search is already running). from is table, sweep or none.
+func (h *handler) findIP(ctx context.Context, mac string) (netip.Addr, string) {
+	if ip, ok := h.tableLookup(ctx, mac); ok {
+		return ip, "table"
+	}
+	if h.scanMu.TryLock() {
+		_ = h.sweepOnce(ctx)
+		h.scanMu.Unlock()
+		if ip, ok := h.tableLookup(ctx, mac); ok {
+			return ip, "sweep"
+		}
+	}
+	return netip.Addr{}, "none"
+}
+
+// fallbackName is the reverse-DNS host name of ip without its domain, else
+// "Rechner <last three bytes of the MAC>".
+func (h *handler) fallbackName(ctx context.Context, mac string, ip netip.Addr) (string, string) {
+	if ip.IsValid() {
+		label, _, _ := strings.Cut(reverseName(ctx, h.resolver(), ip), ".")
+		if label != "" && checkName(label) == nil {
+			return label, "hostname"
+		}
+	}
+	return "Rechner " + mac[9:], "mac"
 }
 
 type macPayload struct {

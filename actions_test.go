@@ -3,10 +3,14 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"net"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -130,7 +134,6 @@ func TestActionAddValidation(t *testing.T) {
 		"not an object":     `[]`,
 		"garbage":           `{`,
 		"unknown field":     with("color", "red"),
-		"no name":           with("name", "  "),
 		"long name":         with("name", strings.Repeat("x", 65)),
 		"control in name":   with("name", "a\tb"),
 		"no mac":            with("mac", ""),
@@ -395,5 +398,174 @@ func TestActionOnlineInList(t *testing.T) {
 	items, _ := listOf(t, th)
 	if items[1].Name != "Up" || items[1].Online == nil || !*items[1].Online || items[0].Online != nil {
 		t.Errorf("after the probe: %+v", items)
+	}
+}
+
+// --- add with the MAC only -----------------------------------------------------------
+
+type addRes struct {
+	listItem
+	HostSource string `json:"host_source"`
+	NameSource string `json:"name_source"`
+}
+
+func addMAC(t *testing.T, th *testHandler, payload any) addRes {
+	t.Helper()
+	raw, err := act(t, th, "add", payload)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var r addRes
+	if err := json.Unmarshal(raw, &r); err != nil {
+		t.Fatal(err)
+	}
+	return r
+}
+
+func TestAddMACOnlyFoundInTable(t *testing.T) {
+	src := &fakeSource{ns: []neighbour{nb("aa:bb:cc:dd:ee:ff", "192.168.178.20")}}
+	th := discoverHandler(t, src)
+	th.handler.reverse = func(_ context.Context, addr string) ([]string, error) {
+		return []string{"NAS.fritz.box."}, nil
+	}
+	var dials atomic.Int32
+	th.handler.dial = func(context.Context, string, string) (net.Conn, error) { dials.Add(1); return nil, errors.New("x") }
+	r := addMAC(t, th, map[string]any{"mac": "AA-BB-CC-DD-EE-FF"})
+	if r.Name != "NAS" || r.Host != "192.168.178.20" || r.MAC != "aa:bb:cc:dd:ee:ff" || r.HostSource != "table" || r.NameSource != "hostname" {
+		t.Errorf("result = %+v", r)
+	}
+	if dials.Load() != 0 {
+		t.Error("swept although the table had the MAC")
+	}
+	// With a host the device has the online sensor.
+	if _, ok := capKeys(th.out.devices["wol-aabbccddeeff"])["online"]; !ok {
+		t.Error("no online sensor although the IP was found")
+	}
+}
+
+func TestAddMACOnlyFoundAfterSweep(t *testing.T) {
+	src := &fakeSource{}
+	th := discoverHandler(t, src)
+	th.handler.ifaces = func() ([]ifaceInfo, error) {
+		return []ifaceInfo{{Name: "eth0", Flags: net.FlagUp, Addrs: []netip.Prefix{pfx("192.168.1.5/24")}}}, nil
+	}
+	var dials atomic.Int32
+	th.handler.dial = func(_ context.Context, _, addr string) (net.Conn, error) {
+		if dials.Add(1) == 10 { // the sweep makes the OS learn the device
+			src.mu.Lock()
+			src.ns = []neighbour{nb("aa:bb:cc:dd:ee:ff", "192.168.1.40")}
+			src.mu.Unlock()
+		}
+		return nil, errors.New("refused")
+	}
+	r := addMAC(t, th, map[string]any{"mac": "aa:bb:cc:dd:ee:ff"})
+	if r.Host != "192.168.1.40" || r.HostSource != "sweep" || r.Name != "Rechner dd:ee:ff" || r.NameSource != "mac" {
+		t.Errorf("result = %+v", r)
+	}
+	if dials.Load() != 253 {
+		t.Errorf("%d dials, want one sweep of 253", dials.Load())
+	}
+}
+
+func TestAddMACOnlyNotFound(t *testing.T) {
+	th := discoverHandler(t, &fakeSource{})
+	var dials atomic.Int32
+	th.handler.ifaces = func() ([]ifaceInfo, error) {
+		return []ifaceInfo{{Name: "eth0", Flags: net.FlagUp, Addrs: []netip.Prefix{pfx("192.168.1.5/24")}}}, nil
+	}
+	th.handler.dial = func(context.Context, string, string) (net.Conn, error) { dials.Add(1); return nil, errors.New("x") }
+	r := addMAC(t, th, map[string]any{"mac": "aa:bb:cc:dd:ee:ff"})
+	if r.Host != "" || r.HostSource != "none" || r.Name != "Rechner dd:ee:ff" {
+		t.Errorf("result = %+v", r)
+	}
+	if dials.Load() != 253 {
+		t.Errorf("%d dials, want exactly one sweep", dials.Load())
+	}
+	// Still added, without online sensor, and persisted.
+	d, ok := th.out.devices["wol-aabbccddeeff"]
+	if !ok || len(d.Capabilities) != 2 {
+		t.Fatalf("device = %+v, %v", d, ok)
+	}
+	items, _ := listOf(t, th)
+	if len(items) != 1 || items[0].Host != "" {
+		t.Errorf("items = %+v", items)
+	}
+}
+
+func TestAddNameAndHostFallbacks(t *testing.T) {
+	src := &fakeSource{ns: []neighbour{nb("aa:bb:cc:dd:ee:01", "192.168.1.1"), nb("aa:bb:cc:dd:ee:02", "192.168.1.2")}}
+	th := discoverHandler(t, src)
+	// Name given: no reverse lookup decides, the name wins; host still comes from the table.
+	r := addMAC(t, th, map[string]any{"mac": "aa:bb:cc:dd:ee:01", "name": " Mein PC "})
+	if r.Name != "Mein PC" || r.NameSource != "given" || r.Host != "192.168.1.1" || r.HostSource != "table" {
+		t.Errorf("given name: %+v", r)
+	}
+	// IP found but no reverse name: the MAC fallback.
+	r = addMAC(t, th, map[string]any{"mac": "aa:bb:cc:dd:ee:02"})
+	if r.Name != "Rechner dd:ee:02" || r.NameSource != "mac" || r.Host != "192.168.1.2" {
+		t.Errorf("no reverse name: %+v", r)
+	}
+	// Host given: no table lookup, no sweep, host kept.
+	src.mu.Lock()
+	reads := src.n
+	src.mu.Unlock()
+	r = addMAC(t, th, map[string]any{"mac": "aa:bb:cc:dd:ee:03", "host": "pc.lan", "name": "X"})
+	src.mu.Lock()
+	after := src.n
+	src.mu.Unlock()
+	if r.Host != "pc.lan" || r.HostSource != "given" || after != reads {
+		t.Errorf("given host: %+v (table read %d times)", r, after-reads)
+	}
+	// A reverse name with a long first label or odd characters falls back.
+	th.handler.reverse = func(context.Context, string) ([]string, error) { return []string{"a_b.example."}, nil }
+	src.mu.Lock()
+	src.ns = append(src.ns, nb("aa:bb:cc:dd:ee:04", "192.168.1.4"))
+	src.mu.Unlock()
+	if r = addMAC(t, th, map[string]any{"mac": "aa:bb:cc:dd:ee:04"}); r.Name != "a_b" {
+		t.Errorf("label = %+v", r)
+	}
+}
+
+func TestAddMACOnlyErrors(t *testing.T) {
+	th := discoverHandler(t, &fakeSource{})
+	// An unreadable table is "not found", not an error.
+	th.handler.nb = &fakeSource{err: errors.New("no table")}
+	if r := addMAC(t, th, map[string]any{"mac": "aa:bb:cc:dd:ee:ff"}); r.HostSource != "none" {
+		t.Errorf("result = %+v", r)
+	}
+	// Duplicates are caught before any network work.
+	var dials atomic.Int32
+	th.handler.dial = func(context.Context, string, string) (net.Conn, error) { dials.Add(1); return nil, errors.New("x") }
+	if _, err := act(t, th, "add", map[string]any{"mac": "aa:bb:cc:dd:ee:ff"}); code(err) != "duplicate" || dials.Load() != 0 {
+		t.Errorf("duplicate: %v (%d dials)", err, dials.Load())
+	}
+	// A check port needs a host: neither given nor found.
+	if _, err := act(t, th, "add", map[string]any{"mac": "aa:bb:cc:dd:ee:01", "check_port": 22}); code(err) != "invalid_args" {
+		t.Errorf("check port without host: %v", err)
+	}
+	// ... but it works when the host is found.
+	th.handler.nb = &fakeSource{ns: []neighbour{nb("aa:bb:cc:dd:ee:02", "192.168.1.2")}}
+	if r := addMAC(t, th, map[string]any{"mac": "aa:bb:cc:dd:ee:02", "check_port": 22}); r.CheckPort != 22 || r.Host != "192.168.1.2" {
+		t.Errorf("check port with found host: %+v", r)
+	}
+	// Name too long is still rejected.
+	if _, err := act(t, th, "add", map[string]any{"mac": "aa:bb:cc:dd:ee:03", "name": strings.Repeat("x", 65)}); code(err) != "invalid_args" {
+		t.Errorf("long name: %v", err)
+	}
+}
+
+// A search that is already running is not started a second time by add.
+func TestAddSkipsSweepWhileSearching(t *testing.T) {
+	th := discoverHandler(t, &fakeSource{})
+	var dials atomic.Int32
+	th.handler.ifaces = func() ([]ifaceInfo, error) {
+		return []ifaceInfo{{Name: "eth0", Flags: net.FlagUp, Addrs: []netip.Prefix{pfx("192.168.1.5/24")}}}, nil
+	}
+	th.handler.dial = func(context.Context, string, string) (net.Conn, error) { dials.Add(1); return nil, errors.New("x") }
+	th.handler.scanMu.Lock()
+	r := addMAC(t, th, map[string]any{"mac": "aa:bb:cc:dd:ee:ff"})
+	th.handler.scanMu.Unlock()
+	if dials.Load() != 0 || r.HostSource != "none" {
+		t.Errorf("%d dials, %+v", dials.Load(), r)
 	}
 }
