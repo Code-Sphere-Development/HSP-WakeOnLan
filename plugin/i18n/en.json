@@ -1,0 +1,4 @@
+{
+  "wakeonlan.config.devices": "Devices, one line per device: Name;MAC;Host;Broadcast;Port;CheckPort. Only name and MAC are required, trailing fields may be left out or empty (e.g. \"NAS;aa:bb:cc:dd:ee:ff;192.168.1.20;192.168.1.255;9;445\"). A host (name or IP) turns on the online display; broadcast: IPv4, default 255.255.255.255; port: 7 or 9, default 9; check port: TCP port 1-65535, default: 22, 445, 3389, 80",
+  "wakeonlan.config.poll_seconds": "Interval of the online check in seconds (10-3600)"
+}

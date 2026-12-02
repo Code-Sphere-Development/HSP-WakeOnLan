@@ -1,0 +1,7 @@
+id: wakeonlan
+name: {de: Wake on LAN, en: Wake on LAN}
+version: 0.1.0
+protocol: 1
+executable: plugin-wakeonlan   # built by `make build` (go build .)
+config_schema: schema.json
+translations: i18n

@@ -1,0 +1,4 @@
+{
+  "wakeonlan.config.devices": "Geräte, eine Zeile je Gerät: Name;MAC;Host;Broadcast;Port;Prüfport. Nur Name und MAC sind Pflicht, hinten dürfen Felder fehlen oder leer sein (z. B. „NAS;aa:bb:cc:dd:ee:ff;192.168.1.20;192.168.1.255;9;445“). Host (Name oder IP) schaltet die Online-Anzeige ein; Broadcast: IPv4, Standard 255.255.255.255; Port: 7 oder 9, Standard 9; Prüfport: TCP-Port 1–65535, Standard: 22, 445, 3389, 80",
+  "wakeonlan.config.poll_seconds": "Intervall der Online-Prüfung in Sekunden (10–3600)"
+}
