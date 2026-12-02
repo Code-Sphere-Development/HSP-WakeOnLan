@@ -108,10 +108,17 @@ type testHandler struct {
 
 func start(t *testing.T, raw json.RawMessage, locale string) *testHandler {
 	t.Helper()
+	return startIn(t, raw, locale, t.TempDir())
+}
+
+// startIn is start with the plugin's data directory dir.
+func startIn(t *testing.T, raw json.RawMessage, locale, dir string) *testHandler {
+	t.Helper()
 	th := &testHandler{handler: &handler{}, out: newSink(), clock: &fakeClock{t: time.Date(2026, 12, 2, 12, 0, 0, 0, time.UTC)}}
 	addr, got := udpListener(t)
 	th.packet = got
 	th.handler.locale = locale
+	th.handler.dataDir = dir
 	th.handler.manual = true
 	th.handler.now = th.clock.Now
 	th.handler.snd = sender{target: addr, gap: time.Millisecond}

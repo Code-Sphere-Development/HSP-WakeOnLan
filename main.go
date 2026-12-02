@@ -5,6 +5,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"os"
 	"sort"
 	"sync"
 	"time"
@@ -37,12 +38,15 @@ type entry struct {
 }
 
 type handler struct {
-	mu      sync.Mutex
-	out     sink
-	ctx     context.Context
-	locale  string // system language from Welcome ("" means German)
-	cfg     config
-	entries map[string]*entry // by device ID
+	mu       sync.Mutex
+	out      sink
+	ctx      context.Context
+	locale   string            // system language from Welcome ("" means German)
+	cfg      config            // from the plugin configuration
+	ui       []deviceSpec      // added in the UI (devices.json)
+	dataDir  string            // data directory, "" without storage
+	shadowed []string          // MACs of UI entries hidden by a configuration line
+	entries  map[string]*entry // merged list by device ID
 
 	// Seams (zero values select the real ones).
 	snd       sender
@@ -64,6 +68,9 @@ func (h *handler) clock() time.Time {
 func (h *handler) Start(ctx context.Context, c *pluginsdk.Client, raw json.RawMessage) error {
 	h.mu.Lock()
 	h.locale = c.Locale()
+	if h.dataDir == "" {
+		h.dataDir = os.Getenv(pluginsdk.EnvData)
+	}
 	h.mu.Unlock()
 	return h.start(ctx, c, raw)
 }
@@ -75,12 +82,13 @@ func (h *handler) start(ctx context.Context, out sink, raw json.RawMessage) erro
 	h.out, h.ctx = out, ctx
 	h.entries = map[string]*entry{}
 	h.mu.Unlock()
+	h.loadUI()
 	cfg, err := parseConfig(raw)
 	if err != nil {
-		out.Logf("warn", "Wake on LAN plugin not configured: %v", err)
-	} else {
-		h.apply(cfg)
+		out.Logf("warn", "Wake on LAN plugin configuration invalid: %v", err)
+		cfg = config{PollSeconds: defaultPollSeconds} // computers added in the UI still work
 	}
+	h.apply(cfg)
 	if !h.manual {
 		go h.loop(ctx)
 	}
@@ -98,16 +106,56 @@ func (h *handler) ConfigChanged(_ context.Context, raw json.RawMessage) error {
 	return nil
 }
 
-// apply makes cfg the current configuration: devices no longer listed are
-// removed, new and changed ones reported, unchanged ones keep their state.
+// loadUI reads the computers added in the UI.
+func (h *handler) loadUI() {
+	specs, skipped, err := store{h.dataDir}.load()
+	h.mu.Lock()
+	h.ui = specs
+	h.mu.Unlock()
+	if err != nil {
+		h.out.Logf("warn", "reading the computers added in the UI failed: %v", err)
+	}
+	for _, s := range skipped {
+		h.out.Logf("warn", "skipped a stored computer, %s", s)
+	}
+}
+
+// apply makes cfg the current configuration and reconciles the devices.
 func (h *handler) apply(cfg config) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	now := h.clock()
 	h.cfg = cfg
-	next := make(map[string]*entry, len(cfg.Devices))
+	h.reconcile()
+}
+
+// merged is the configuration lines followed by the UI entries; a UI entry
+// whose MAC is also in the configuration is shadowed (the line wins).
+func (h *handler) merged() (specs []deviceSpec, shadowed []string) {
+	inCfg := map[string]bool{}
+	for _, d := range h.cfg.Devices {
+		inCfg[d.MAC] = true
+		specs = append(specs, d)
+	}
+	for _, d := range h.ui {
+		if inCfg[d.MAC] {
+			shadowed = append(shadowed, d.MAC)
+			continue
+		}
+		specs = append(specs, d)
+	}
+	return specs, shadowed
+}
+
+// reconcile makes the reported devices match merged(): devices no longer
+// listed are removed, new and changed ones reported, unchanged ones keep
+// their state. The caller holds h.mu.
+func (h *handler) reconcile() {
+	now := h.clock()
+	specs, shadowed := h.merged()
+	h.shadowed = shadowed
+	next := make(map[string]*entry, len(specs))
 	var upsert []*entry
-	for _, d := range cfg.Devices {
+	for _, d := range specs {
 		id := d.id()
 		e := h.entries[id]
 		switch {
@@ -121,7 +169,7 @@ func (h *handler) apply(cfg config) {
 			e.spec = d
 			upsert = append(upsert, e)
 		}
-		if limit := now.Add(cfg.pollEvery()); e.next.After(limit) {
+		if limit := now.Add(h.cfg.pollEvery()); e.next.After(limit) {
 			e.next = limit
 		}
 		next[id] = e
@@ -269,8 +317,7 @@ func (h *handler) tick(ctx context.Context) {
 	}
 }
 
-// Command handles the wake button: three magic packets, then faster probing
-// for two minutes.
+// Command handles the wake button.
 func (h *handler) Command(ctx context.Context, extCapID, name string, _ map[string]any) error {
 	h.mu.Lock()
 	var e *entry
@@ -280,10 +327,6 @@ func (h *handler) Command(ctx context.Context, extCapID, name string, _ map[stri
 			break
 		}
 	}
-	var spec deviceSpec
-	if e != nil {
-		spec = e.spec
-	}
 	h.mu.Unlock()
 	if e == nil {
 		return pluginsdk.Errorf("invalid_args", "unknown capability")
@@ -291,6 +334,14 @@ func (h *handler) Command(ctx context.Context, extCapID, name string, _ map[stri
 	if name != "press" {
 		return pluginsdk.Errorf("invalid_args", "capability takes only the command press")
 	}
+	return h.wake(ctx, e)
+}
+
+// wake sends three magic packets, then probes faster for two minutes.
+func (h *handler) wake(ctx context.Context, e *entry) error {
+	h.mu.Lock()
+	spec := e.spec
+	h.mu.Unlock()
 	err := h.snd.wake(ctx, spec)
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -311,10 +362,6 @@ func (h *handler) Command(ctx context.Context, extCapID, name string, _ map[stri
 		e.next = limit
 	}
 	return nil
-}
-
-func (h *handler) Action(_ context.Context, action string, _ json.RawMessage) (json.RawMessage, error) {
-	return nil, pluginsdk.Errorf("unsupported", "the Wake on LAN plugin has no action %q", action)
 }
 
 func (h *handler) Snapshot(context.Context, string) ([]byte, string, error) {
