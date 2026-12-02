@@ -97,43 +97,71 @@ func parseDeviceLine(line string) (deviceSpec, error) {
 	for i := range f {
 		f[i] = strings.TrimSpace(f[i])
 	}
-	d := deviceSpec{Name: f[0], Broadcast: defaultBroadcast, Port: defaultWakePort}
+	for len(f) < 6 {
+		f = append(f, "")
+	}
+	var port, checkPort *int
+	if f[4] != "" {
+		p, err := strconv.Atoi(f[4])
+		if err != nil {
+			return deviceSpec{}, errPort
+		}
+		port = &p
+	}
+	if f[5] != "" {
+		p, err := strconv.Atoi(f[5])
+		if err != nil {
+			return deviceSpec{}, errCheckPort
+		}
+		checkPort = &p
+	}
+	return buildSpec(f[0], f[1], f[2], f[3], port, checkPort)
+}
+
+var (
+	errPort      = errors.New("port must be 7 or 9")
+	errCheckPort = errors.New("check port must be between 1 and 65535")
+)
+
+// buildSpec validates the fields of one device, the single rule set for
+// configuration lines, the add action and the stored list. Empty strings and
+// nil numbers mean "not given" (defaults apply); the caller trims.
+func buildSpec(name, mac, host, broadcast string, port, checkPort *int) (deviceSpec, error) {
+	d := deviceSpec{Name: name, Broadcast: defaultBroadcast, Port: defaultWakePort}
 	if err := checkName(d.Name); err != nil {
 		return deviceSpec{}, err
 	}
 	var err error
-	if _, d.MAC, err = parseMAC(f[1]); err != nil {
+	if _, d.MAC, err = parseMAC(mac); err != nil {
 		return deviceSpec{}, err
 	}
-	if len(f) > 2 && f[2] != "" {
-		if !validHost(f[2]) {
+	if host != "" {
+		if !validHost(host) {
 			return deviceSpec{}, errors.New("invalid host (hostname or IP address)")
 		}
-		d.Host = f[2]
+		d.Host = host
 	}
-	if len(f) > 3 && f[3] != "" {
-		a, err := netip.ParseAddr(f[3])
+	if broadcast != "" {
+		a, err := netip.ParseAddr(broadcast)
 		if err != nil || !a.Is4() {
 			return deviceSpec{}, errors.New("broadcast must be an IPv4 address")
 		}
 		d.Broadcast = a.String()
 	}
-	if len(f) > 4 && f[4] != "" {
-		p, err := strconv.Atoi(f[4])
-		if err != nil || (p != 7 && p != 9) {
-			return deviceSpec{}, errors.New("port must be 7 or 9")
+	if port != nil {
+		if *port != 7 && *port != 9 {
+			return deviceSpec{}, errPort
 		}
-		d.Port = p
+		d.Port = *port
 	}
-	if len(f) > 5 && f[5] != "" {
-		p, err := strconv.Atoi(f[5])
-		if err != nil || p < 1 || p > 65535 {
-			return deviceSpec{}, errors.New("check port must be between 1 and 65535")
+	if checkPort != nil {
+		if *checkPort < 1 || *checkPort > 65535 {
+			return deviceSpec{}, errCheckPort
 		}
 		if d.Host == "" {
 			return deviceSpec{}, errors.New("check port needs a host")
 		}
-		d.CheckPort = p
+		d.CheckPort = *checkPort
 	}
 	return d, nil
 }
