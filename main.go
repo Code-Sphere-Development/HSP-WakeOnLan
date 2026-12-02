@@ -49,11 +49,17 @@ type handler struct {
 	entries  map[string]*entry // merged list by device ID
 
 	// Seams (zero values select the real ones).
-	snd       sender
-	pr        prober
-	now       func() time.Time
-	tickEvery time.Duration // instead of loopEvery
-	manual    bool          // no loop: tests call tick themselves
+	snd         sender
+	pr          prober
+	nb          neighbourSource             // neighbour table, nil: the OS's
+	ifaces      func() ([]ifaceInfo, error) // interfaces, nil: the system's
+	dial        dialFunc                    // sweep dialer, nil: net.Dialer
+	reverse     lookupFunc                  // reverse DNS, nil: the default resolver
+	sweepBudget time.Duration               // instead of sweepBudget
+	scanMu      sync.Mutex                  // one search at a time
+	now         func() time.Time
+	tickEvery   time.Duration // instead of loopEvery
+	manual      bool          // no loop: tests call tick themselves
 }
 
 func main() { pluginsdk.Run("wakeonlan", &handler{}) }

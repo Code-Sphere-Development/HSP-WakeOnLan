@@ -12,8 +12,18 @@ import (
 	"github.com/Code-Sphere-Development/HomeSphere/sdk/go/pluginsdk"
 )
 
+func errCode(code, msg string) error { return pluginsdk.Errorf(code, "%s", msg) }
+func errArgs(msg string) error       { return errCode("invalid_args", msg) }
+
+// jsonUnmarshalStrict decodes an object and rejects unknown fields.
+func jsonUnmarshalStrict(b []byte, v any) error {
+	dec := json.NewDecoder(bytes.NewReader(b))
+	dec.DisallowUnknownFields()
+	return dec.Decode(v)
+}
+
 // Action implements the plugin actions of the UI pages (all admin-only, see
-// plugin.yaml): status, list, add, remove, wake.
+// plugin.yaml): status, list, add, remove, wake, discover, lookup.
 func (h *handler) Action(ctx context.Context, action string, payload json.RawMessage) (json.RawMessage, error) {
 	var (
 		res any
@@ -30,6 +40,10 @@ func (h *handler) Action(ctx context.Context, action string, payload json.RawMes
 		res, err = h.actionRemove(payload)
 	case "wake":
 		res, err = h.actionWake(ctx, payload)
+	case "discover":
+		res, err = h.actionDiscover(ctx, payload)
+	case "lookup":
+		res, err = h.actionLookup(ctx, payload)
 	default:
 		return nil, pluginsdk.Errorf("unknown_action", "unknown action %q", action)
 	}
