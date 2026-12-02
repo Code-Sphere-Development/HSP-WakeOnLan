@@ -43,7 +43,7 @@ func TestManifest(t *testing.T) {
 			got[strings.TrimSpace(k)] = strings.TrimSpace(v)
 		}
 	}
-	want := map[string]string{"id": "wakeonlan", "name": "{de: Wake on LAN, en: Wake on LAN}", "version": "0.2.0", "protocol": "1",
+	want := map[string]string{"id": "wakeonlan", "name": "{de: Wake on LAN, en: Wake on LAN}", "version": "0.3.0", "protocol": "1",
 		"executable": "plugin-wakeonlan", "config_schema": "schema.json", "translations": "i18n"}
 	for k, v := range want {
 		if got[k] != v {
@@ -140,15 +140,15 @@ func checkUI(t *testing.T, manifest string) {
 			t.Errorf("manifest lacks %q", want)
 		}
 	}
-	if n := strings.Count(manifest, "min: admin"); n != 7 { // 2 pages + 5 actions
-		t.Errorf("%d admin-only entries, want 7", n)
+	if n := strings.Count(manifest, "min: admin"); n != 9 { // 2 pages + 7 actions
+		t.Errorf("%d admin-only entries, want 9", n)
 	}
 	for _, bad := range []string{"min: control", "min: view"} {
 		if strings.Contains(manifest, bad) {
 			t.Errorf("manifest has %q", bad)
 		}
 	}
-	for _, a := range []string{"status", "list", "add", "remove", "wake"} {
+	for _, a := range []string{"status", "list", "add", "remove", "wake", "discover", "lookup"} {
 		if !strings.Contains(manifest, "{id: "+a+", min: admin}") {
 			t.Errorf("action %s missing or not admin-only", a)
 		}

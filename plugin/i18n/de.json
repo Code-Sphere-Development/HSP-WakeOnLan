@@ -48,5 +48,20 @@
   "wakeonlan.err.storage_failed": "Speichern fehlgeschlagen.",
   "wakeonlan.err.not_found": "Rechner nicht gefunden.",
   "wakeonlan.err.in_config": "Dieser Rechner steht in der Konfiguration: dort entfernen.",
-  "wakeonlan.err.send_failed": "Das Magic Packet konnte nicht gesendet werden."
+  "wakeonlan.err.send_failed": "Das Magic Packet konnte nicht gesendet werden.",
+  "wakeonlan.add.found_title": "Gefundene Geräte",
+  "wakeonlan.add.scan": "Netzwerk durchsuchen",
+  "wakeonlan.add.scanning": "Das Netzwerk wird durchsucht …",
+  "wakeonlan.add.refresh_list": "Liste aktualisieren",
+  "wakeonlan.add.use": "Übernehmen",
+  "wakeonlan.add.known": "bereits angelegt",
+  "wakeonlan.add.col.name": "Gerät",
+  "wakeonlan.add.col.mac": "MAC-Adresse",
+  "wakeonlan.add.col.ip": "IP-Adresse",
+  "wakeonlan.add.found_empty": "Noch keine Geräte gefunden. Geräte erscheinen erst, nachdem sie im Netzwerk gesprochen haben; „Netzwerk durchsuchen“ weckt die Liste auf. Läuft HomeSphere in Docker, braucht der Container Host-Netzwerk (network_mode: host), sonst sieht er das Heimnetz nicht.",
+  "wakeonlan.add.discover_error": "Die Suche ist fehlgeschlagen",
+  "wakeonlan.add.manual": "Oder von Hand eintragen",
+  "wakeonlan.add.filled": "Aus der Liste übernommen: bitte prüfen und hinzufügen.",
+  "wakeonlan.err.busy": "Es läuft schon eine Suche.",
+  "wakeonlan.err.discovery_failed": "Die Suche ist fehlgeschlagen."
 }

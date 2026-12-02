@@ -115,6 +115,8 @@ function button(label, onClick, className = '') {
 const style = `
   :host { display: block; padding: 1rem; font-family: inherit; }
   h2 { margin: 0 0 .75rem; font-size: 1.25rem; }
+  h3 { margin: 1rem 0 .5rem; font-size: 1rem; }
+  tr.known { opacity: .55; }
   section { border: 1px solid var(--color-border, #8884); border-radius: .5rem; padding: .75rem; margin-block: .75rem; }
   .row { display: flex; flex-wrap: wrap; gap: .5rem; align-items: center; }
   .meta { color: var(--color-text-muted, #888); font-size: .85rem; }
@@ -249,17 +251,131 @@ class WolPage extends HTMLElement {
 
 if (!customElements.get('wol-page')) customElements.define('wol-page', WolPage);
 
-/** The form inside the "Gerät hinzufügen" dialog. */
+/** IPv4 numerically (192.168.1.3 before 192.168.1.20); anything else as text. */
+function compareIP(a, b) {
+  const pa = String(a).split('.').map(Number);
+  const pb = String(b).split('.').map(Number);
+  if (pa.length === 4 && pb.length === 4 && [...pa, ...pb].every(Number.isInteger)) {
+    for (let i = 0; i < 4; i++) if (pa[i] !== pb[i]) return pa[i] - pb[i];
+    return 0;
+  }
+  return String(a) < String(b) ? -1 : String(a) > String(b) ? 1 : 0;
+}
+
+/** Found devices: named ones first by name (case-insensitive), then by IP. */
+export function sortedFound(list) {
+  const collator = new Intl.Collator(undefined, { sensitivity: 'base', numeric: true });
+  return [...list].sort((a, b) => {
+    if (Boolean(a.hostname) !== Boolean(b.hostname)) return a.hostname ? -1 : 1;
+    return collator.compare(a.hostname || '', b.hostname || '') || compareIP(a.ip, b.ip);
+  });
+}
+
+/** Name suggestion for a found device: the host name without domain, else the IP. */
+export function suggestName(d) {
+  const label = d.hostname ? d.hostname.split('.')[0] : '';
+  return [...(label || d.ip)].slice(0, 64).join('');
+}
+
+const emptyValues = () => ({ name: '', mac: '', host: '', broadcast: '', port: '9', check_port: '' });
+
+/** The "Gerät hinzufügen" dialog: pick a device found on the network, or fill the form by hand. */
 class WolAddPage extends HTMLElement {
-  values = { name: '', mac: '', host: '', broadcast: '', port: '9', check_port: '' };
+  values = emptyValues();
   shown = {}; // errors shown (after the first change of a field or a submit)
   busy = false;
   message = null;
+  found = null; // null: not loaded yet
+  searching = false; // a scan is running
+  foundError = '';
+  inputs = {};
+  lastLookup = '';
 
   async connectedCallback() {
     this.attachShadow({ mode: 'open' });
     await loadTexts();
     this.render();
+    await this.load(false);
+  }
+
+  async load(scan) {
+    this.searching = scan;
+    this.foundError = '';
+    this.render();
+    try {
+      this.found = await call('discover', scan ? { scan: true } : {});
+    } catch (e) {
+      if (this.found === null) this.found = [];
+      this.foundError = `${tr('wakeonlan.add.discover_error')}: ${errorText(e)}`;
+    }
+    this.searching = false;
+    this.render();
+  }
+
+  foundSection() {
+    const scan = button(tr('wakeonlan.add.scan'), () => this.load(true), 'primary');
+    scan.disabled = this.searching || this.busy;
+    const refresh = button(tr('wakeonlan.add.refresh_list'), () => this.load(false));
+    refresh.disabled = this.searching || this.busy;
+    const kids = [el('h3', { textContent: tr('wakeonlan.add.found_title') }), el('div', { className: 'row' }, scan, refresh)];
+    if (this.searching) kids.push(el('p', { role: 'status', textContent: tr('wakeonlan.add.scanning') }));
+    if (this.foundError) kids.push(el('p', { className: 'error', role: 'alert', textContent: this.foundError }));
+    if (this.found && !this.searching) {
+      if (this.found.length === 0) {
+        kids.push(el('p', { className: 'meta', textContent: tr('wakeonlan.add.found_empty') }));
+      } else {
+        const th = (k) => el('th', { textContent: tr(k) });
+        const rows = sortedFound(this.found).map((d) => {
+          const act = d.known
+            ? el('span', { className: 'meta', textContent: tr('wakeonlan.add.known') })
+            : button(tr('wakeonlan.add.use'), () => this.use(d));
+          return el('tr', { className: d.known ? 'known' : '' }, el('td', { textContent: d.hostname || d.ip }),
+            el('td', { textContent: d.mac }), el('td', { textContent: d.ip }), el('td', {}, act));
+        });
+        kids.push(el('div', { className: 'table-wrap' }, el('table', {},
+          el('thead', {}, el('tr', {}, th('wakeonlan.add.col.name'), th('wakeonlan.add.col.mac'), th('wakeonlan.add.col.ip'), el('th'))),
+          el('tbody', {}, ...rows))));
+      }
+    }
+    return el('section', {}, ...kids);
+  }
+
+  /** Fill the form from a found device (the broadcast stays at its default). */
+  use(d) {
+    this.values = { ...emptyValues(), name: suggestName(d), mac: d.mac, host: d.ip };
+    this.lastLookup = d.mac;
+    this.shown = {};
+    this.message = { kind: 'ok', text: tr('wakeonlan.add.filled') };
+    this.render();
+    const first = this.inputs.name;
+    if (first && first.scrollIntoView) first.scrollIntoView({ block: 'center' });
+  }
+
+  /** A valid MAC typed or pasted: look it up in the neighbour table and fill Host and (empty) Name. */
+  async lookup() {
+    const mac = normalizeMAC(this.values.mac);
+    if (mac === null || mac === this.lastLookup) return;
+    this.lastLookup = mac;
+    let res;
+    try {
+      res = await call('lookup', { mac });
+    } catch {
+      return; // the form works without it
+    }
+    if (!res || !res.found || normalizeMAC(this.values.mac) !== mac) return;
+    const set = (name, value) => {
+      this.values[name] = value;
+      this.shown[name] = undefined;
+      const input = this.inputs[name];
+      if (input) {
+        input.value = value;
+        input.removeAttribute('aria-invalid');
+        const note = input.parentNode.querySelector('.error');
+        if (note) note.remove();
+      }
+    };
+    if (this.values.host.trim() === '' && res.ip) set('host', res.ip);
+    if (this.values.name.trim() === '') set('name', suggestName({ hostname: res.hostname, ip: res.ip }));
   }
 
   field(name, labelKey, props = {}) {
@@ -268,6 +384,7 @@ class WolAddPage extends HTMLElement {
       ? el('select', { id }, ...props.options.map((o) => el('option', { value: o, textContent: o, selected: o === this.values[name] })))
       : el('input', { id, type: 'text', value: this.values[name], autocomplete: 'off', spellcheck: false, ...props });
     input.disabled = this.busy;
+    this.inputs[name] = input;
     const err = this.shown[name];
     if (err) input.setAttribute('aria-invalid', 'true');
     const kids = [el('span', { className: 'meta', textContent: tr(labelKey) }), input];
@@ -277,13 +394,14 @@ class WolAddPage extends HTMLElement {
       // Live: update this field's message without rebuilding (keeps the focus).
       const msg = validate(this.values)[name];
       this.shown[name] = msg;
-      input.toggleAttribute('aria-invalid', Boolean(msg));
       if (msg) input.setAttribute('aria-invalid', 'true');
+      else input.removeAttribute('aria-invalid');
       let note = input.parentNode.querySelector('.error');
       if (msg) {
         if (!note) { note = el('span', { className: 'error', role: 'alert' }); input.parentNode.append(note); }
         note.textContent = msg;
       } else if (note) note.remove();
+      if (name === 'mac') this.lookup();
     });
     return el('label', { className: 'field', htmlFor: id }, ...kids);
   }
@@ -298,7 +416,8 @@ class WolAddPage extends HTMLElement {
       this.field('check_port', 'wakeonlan.add.check_port', { inputMode: 'numeric' }),
       el('div', { className: 'row' }, el('button', { type: 'submit', className: 'primary', textContent: tr('wakeonlan.add.submit'), disabled: this.busy })));
     form.addEventListener('submit', (ev) => { ev.preventDefault(); this.submit(); });
-    this.shadowRoot.replaceChildren(el('style', { textContent: style }), ...messageNodes(this.message), form);
+    this.shadowRoot.replaceChildren(el('style', { textContent: style }), ...messageNodes(this.message), this.foundSection(),
+      el('h3', { textContent: tr('wakeonlan.add.manual') }), form);
   }
 
   async submit() {
@@ -318,8 +437,13 @@ class WolAddPage extends HTMLElement {
         port: Number(v.port), check_port: v.check_port.trim() === '' ? '' : Number(v.check_port)
       });
       this.message = { kind: 'ok', text: tr('wakeonlan.add.success', { name: added.name }) };
-      this.values = { name: '', mac: '', host: '', broadcast: '', port: '9', check_port: '' };
+      this.values = emptyValues();
       this.shown = {};
+      this.lastLookup = '';
+      this.busy = false;
+      this.render();
+      await this.load(false); // the new computer now shows as already added
+      return;
     } catch (e) {
       this.message = { kind: 'error', text: errorText(e) };
     }

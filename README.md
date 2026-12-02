@@ -46,7 +46,9 @@ Der Computer muss das Magic Packet annehmen können, auch wenn er aus ist:
 Es gibt zwei Wege. Beide lassen sich mischen.
 
 **a) Über „Gerät hinzufügen“ (empfohlen).** In HomeSphere unter **Verwaltung → Geräte & Dienste → Integrationen → Gerät hinzufügen →
-„Rechner für Wake on LAN hinzufügen“** das Formular ausfüllen:
+„Rechner für Wake on LAN hinzufügen“** erscheint zuerst die Liste **Gefundener Geräte** (siehe unten): bei einem Eintrag **Übernehmen** wählen, das
+Formular darunter ist dann mit Name, MAC-Adresse und Host vorausgefüllt. Prüfen, **Hinzufügen** drücken, fertig. Von Hand geht es mit demselben
+Formular:
 
 | Feld | Pflicht | Regel |
 |---|---|---|
@@ -66,6 +68,28 @@ Die so angelegten Rechner speichert das Plugin in seinem Datenverzeichnis in `de
 Die **Übersichtsseite** des Plugins (Verwaltung → Erweiterungen → Plugins → Wake on LAN) listet alle Rechner nach Name sortiert mit MAC-Adresse,
 Host und Online-Zustand und bietet **Wecken** und **Entfernen**. Entfernen geht nur für Rechner, die hier hinzugefügt wurden (das Gerät wird aus
 HomeSphere zurückgezogen); Rechner aus der Konfiguration stehen mit dem Hinweis „in der Konfiguration entfernen“ da.
+
+#### Geräte im Netzwerk finden
+
+Die Liste „Gefundene Geräte“ kommt aus der **Nachbarschaftstabelle (ARP-Tabelle) des Betriebssystems**, auf dem das Plugin läuft: unter Linux
+`/proc/net/arp`, unter macOS die Ausgabe von `arp -an` (fester Aufruf ohne Shell, Zeitgrenze 5 s). Je Eintrag zeigt sie Hostname (per
+Reverse-DNS, falls der Router einen kennt), MAC- und IP-Adresse. Unvollständige, Null-, Broadcast- und Multicast-Einträge fehlen. Bereits
+angelegte Rechner (gleiche MAC) stehen ausgegraut mit „bereits angelegt“ da. Sortierung: Geräte mit Namen zuerst, nach Name, dann nach IP.
+
+- Die Tabelle enthält nur Geräte, die **kürzlich im Netzwerk gesprochen** haben. Ein Gerät, das seit Stunden schweigt oder ausgeschaltet ist, fehlt.
+  Gerade ausgeschaltete Rechner, die man wecken will, stehen oft nicht darin: dann einmal einschalten und suchen, oder die MAC von Hand eintragen.
+- **Netzwerk durchsuchen** füllt die Tabelle zuerst auf: ein kurzer Verbindungsversuch (TCP, Port 9, 300 ms) an jede Adresse der **eigenen privaten
+  /24-Netze** des Rechners (höchstens zwei Netze mit je höchstens 254 Adressen, höchstens 32 gleichzeitig, insgesamt höchstens 6 Sekunden). Eine
+  Ablehnung genügt, das System hat dann schon per ARP nach dem Gerät gefragt. Gescannt wird nur, was an einer eigenen, aktiven Schnittstelle in
+  `10.0.0.0/8`, `172.16.0.0/12` oder `192.168.0.0/16` liegt: nie öffentliche Adressen, Loopback, Link-Local oder Docker-/VM-/VPN-Schnittstellen
+  (`docker*`, `veth*`, `br-*`, `virbr*`, `tun*`, `utun*`, `wg*` usw.). Ein Netz größer als /24 wird auf das /24 um die eigene Adresse begrenzt.
+- Beim Eintippen oder Einfügen einer gültigen MAC-Adresse im Formular sucht das Plugin sie in der Tabelle (ohne Scan) und trägt Host (und, falls
+  leer, den Namen) ein.
+- **Docker:** Der Container sieht die ARP-Tabelle des Heimnetzes nur mit **Host-Netzwerk** (`network_mode: host`; unter Docker Swarm nicht
+  verfügbar). Im Bridge-Netz bleibt die Liste leer oder zeigt nur Docker-Nachbarn; die Magic Packets brauchen ohnehin Host-Netzwerk oder eine
+  gerichtete Broadcast-Adresse (siehe unten). Auch die Suche über VLAN-Grenzen hinweg findet nur Geräte im eigenen Netz.
+- Einen Hersteller zeigt das Plugin nicht an (keine OUI-Datenbank). Unter Windows und anderen Systemen ist die Suche nicht verfügbar; das Formular
+  funktioniert wie bisher.
 
 **b) Über die Plugin-Einstellungen.** Unter Verwaltung → Plugins → Wake on LAN die Einstellungen setzen und das Plugin aktivieren.
 
@@ -121,8 +145,8 @@ Magic Packets gehen als **Broadcast** ins Netz. Ein Container im Bridge-Netz err
 
 ## Sicherheit
 
-Die Plugin-Aktionen (`status`, `list`, `add`, `remove`, `wake`) und die Seiten sind nur für Administratoren. Das Plugin sendet nur UDP an die konfigurierte Broadcast- oder Unicast-IPv4-Adresse auf Port 7 oder 9 und baut TCP-Verbindungen zu den
-konfigurierten Hosts auf, sonst nichts. Jede Netzwerkoperation hat eine Zeitgrenze. Das Log enthält höchstens Name, MAC und Host eines
+Die Plugin-Aktionen (`status`, `list`, `add`, `remove`, `wake`, `discover`, `lookup`) und die Seiten sind nur für Administratoren. Das Plugin sendet nur UDP an die konfigurierte Broadcast- oder Unicast-IPv4-Adresse auf Port 7 oder 9 und baut TCP-Verbindungen zu den
+konfigurierten Hosts auf; nur die ausdrücklich gestartete Suche („Netzwerk durchsuchen“) probiert zusätzlich Adressen der eigenen privaten /24-Netze durch, und die Liste fragt für die gefundenen Adressen per Reverse-DNS nach Namen (Zeitgrenze je 1 s), sonst nichts. Jede Netzwerkoperation hat eine Zeitgrenze. Das Log enthält höchstens Name, MAC und Host eines
 Eintrags und nur bei einer Zustandsänderung (online/offline, erstes Fehlschlagen des Einschaltens). Wer die Plugin-Einstellungen ändern
 darf (Administratoren), bestimmt damit, welche Hosts das HomeSphere-System im Netz anspricht. Wer eine Taste bedienen darf, kann den
 zugehörigen Rechner einschalten: die Tasten entsprechend in den Rechten absichern.
