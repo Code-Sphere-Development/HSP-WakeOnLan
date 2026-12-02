@@ -1,6 +1,6 @@
 id: wakeonlan
 name: {de: Wake on LAN, en: Wake on LAN}
-version: 0.3.0
+version: 0.4.0
 protocol: 1
 executable: plugin-wakeonlan   # built by `make build` (go build .)
 config_schema: schema.json
@@ -22,7 +22,7 @@ ui:
   add_device:   # the entry in the central "Gerät hinzufügen" dialog
     page: add
     title: {de: Rechner für Wake on LAN hinzufügen, en: Add a computer for Wake on LAN}
-    description: {de: Einen Computer im Netzwerk aus der Liste gefundener Geräte wählen oder von Hand eintragen – er lässt sich dann aus HomeSphere einschalten, en: Pick a computer from the devices found on the network or enter it by hand – it can then be switched on from HomeSphere}
+    description: {de: Einen Computer mit seiner MAC-Adresse eintragen – Name und IP-Adresse sucht das Plugin selbst; er lässt sich dann aus HomeSphere einschalten, en: Enter a computer by its MAC address – the plugin finds its name and IP itself; it can then be switched on from HomeSphere}
     icon: "mdi:power"
   actions:   # all admin-only: they list, add, remove, wake and search for computers on the network
     - {id: status, min: admin}

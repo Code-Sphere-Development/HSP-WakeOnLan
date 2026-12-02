@@ -43,7 +43,7 @@ func TestManifest(t *testing.T) {
 			got[strings.TrimSpace(k)] = strings.TrimSpace(v)
 		}
 	}
-	want := map[string]string{"id": "wakeonlan", "name": "{de: Wake on LAN, en: Wake on LAN}", "version": "0.3.0", "protocol": "1",
+	want := map[string]string{"id": "wakeonlan", "name": "{de: Wake on LAN, en: Wake on LAN}", "version": "0.4.0", "protocol": "1",
 		"executable": "plugin-wakeonlan", "config_schema": "schema.json", "translations": "i18n"}
 	for k, v := range want {
 		if got[k] != v {
@@ -179,6 +179,62 @@ func TestPageTextsExist(t *testing.T) {
 		for lang, tx := range readTexts(t) {
 			if tx["wakeonlan.ui."+k] == "" {
 				t.Errorf("%s: %s missing", lang, k)
+			}
+		}
+	}
+}
+
+// The page runs in a sandboxed iframe (allow-scripts only, opaque origin):
+// no form submit, no window.top, no fetch except the guarded text fallback.
+func TestPageWorksInSandbox(t *testing.T) {
+	b, err := os.ReadFile(filepath.Join("plugin", "ui", "wol-page.js"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	js := string(b)
+	for _, bad := range []string{"createElement('form'", "el('form'", "addEventListener('submit'", "window.top", "window.parent", "parent.", "XMLHttpRequest", "localStorage", "document.cookie"} {
+		if strings.Contains(js, bad) {
+			t.Errorf("page uses %q, which does not work in the sandbox", bad)
+		}
+	}
+	if n := strings.Count(js, "fetch("); n != 1 || !strings.Contains(js, "window.origin === 'null'") {
+		t.Errorf("%d fetch calls, the only one must be the text fallback guarded against the sandbox", n)
+	}
+	if !strings.Contains(js, "window.smarthome.t") || strings.Index(js, "window.smarthome.t") > strings.Index(js, "texts[key]") {
+		t.Error("window.smarthome.t must be asked before the fallback texts")
+	}
+	if !strings.Contains(js, "type: 'button'") || !strings.Contains(js, "ev.key === 'Enter'") {
+		t.Error("buttons must be type=button and Enter handled by hand")
+	}
+	for _, call := range regexp.MustCompile(`call\('(\w+)'`).FindAllStringSubmatch(js, -1) {
+		switch call[1] {
+		case "list", "add", "wake", "remove":
+		default:
+			t.Errorf("page calls action %q", call[1])
+		}
+	}
+}
+
+// Every text the page shows has a key in both files, and no stale keys remain.
+func TestPageTextKeysBothWays(t *testing.T) {
+	b, err := os.ReadFile(filepath.Join("plugin", "ui", "wol-page.js"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	used := map[string]bool{}
+	for _, m := range regexp.MustCompile(`'(wakeonlan\.(?:ui|add|val|err)\.[a-z_.]+)'`).FindAllStringSubmatch(string(b), -1) {
+		used[m[1]] = true
+	}
+	for lang, tx := range readTexts(t) {
+		for k := range used {
+			if tx[k] == "" {
+				t.Errorf("%s: no text for %s", lang, k)
+			}
+		}
+		for k := range tx {
+			dynamic := strings.HasPrefix(k, "wakeonlan.err.") || strings.HasPrefix(k, "wakeonlan.ui.source.") || strings.HasPrefix(k, "wakeonlan.config.")
+			if !used[k] && !dynamic {
+				t.Errorf("%s: key %s is not used by the page", lang, k)
 			}
 		}
 	}
